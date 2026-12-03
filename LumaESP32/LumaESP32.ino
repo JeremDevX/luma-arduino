@@ -7,6 +7,7 @@
 #include <freertos/FreeRTOS.h>
 #include <freertos/semphr.h>
 #include "LumaMatrix.h"
+#include "LumaRGB.h"
 
 constexpr int DIN = 4;
 constexpr bool MATRICE_PAR_COLONNES = true;
@@ -17,6 +18,7 @@ constexpr int MAX_COLONNES = 960;
 
 #define SERVICE_UUID "7A2F0008-CB86-4B6D-8F78-38D24B9E1940"
 #define WRITE_UUID   "7A2F0002-CB86-4B6D-8F78-38D24B9E1940"
+#define RGB_UUID     "7A2F0022-CB86-4B6D-8F78-38D24B9E1940"
 
 Adafruit_NeoPixel panneau(LARGEUR_MATRICE * HAUTEUR_MATRICE, DIN, NEO_GRB + NEO_KHZ800);
 byte luminosite = 20;
@@ -24,6 +26,7 @@ byte rouge = 217, vert = 255, bleu = 133;
 byte image[HAUTEUR_MATRICE][OCTETS_PAR_LIGNE];
 byte imageRecue[HAUTEUR_MATRICE][OCTETS_PAR_LIGNE];
 byte imageCible[HAUTEUR_MATRICE][OCTETS_PAR_LIGNE];
+ReceptionRGB receptionRGB;
 byte colonnes[MAX_COLONNES];
 byte reception[MAX_COLONNES];
 int largeur = 0, largeurAttendue = 0, recues = 0;
@@ -50,6 +53,18 @@ void afficherImage() {
       const bool allumee = image[y][x / 8] & (0x80 >> (x % 8));
       panneau.setPixelColor(indiceLED(x, y, MATRICE_PAR_COLONNES, DIN_A_DROITE, DIN_EN_BAS),
                            allumee ? couleur : 0);
+    }
+  }
+  panneau.show();
+}
+
+void afficherImageRGB() {
+  for (int y = 0; y < HAUTEUR_MATRICE; y++) {
+    for (int x = 0; x < LARGEUR_MATRICE; x++) {
+      const byte *rgb = receptionRGB.pixels + (y * LARGEUR_MATRICE + x) * 3;
+      panneau.setPixelColor(indiceLED(x, y, MATRICE_PAR_COLONNES, DIN_A_DROITE, DIN_EN_BAS),
+                           canalLED(rgb[0], luminosite), canalLED(rgb[1], luminosite),
+                           canalLED(rgb[2], luminosite));
     }
   }
   panneau.show();
@@ -94,26 +109,48 @@ void afficherDefilement() {
 
 #include "LumaModes.h"
 
+void preparerImageFixe() {
+  defilement = false;
+  audioActif = false;
+  audioEnPause = false;
+  rpmActif = false;
+  rpmEnPause = false;
+  modePages = false;
+  pagesAttendues = 0;
+  mode = 0;
+  revelationDefilante = false;
+}
+
 class Commandes : public BLECharacteristicCallbacks {
+public:
+  explicit Commandes(bool couleurParLED = false) : couleurParLED(couleurParLED) {}
+
+private:
+  const bool couleurParLED;
+
   void onWrite(BLECharacteristic *characteristic) override {
     String data = characteristic->getValue();
-    if (data.length() == 0) return;
+    if (!couleurParLED && data.length() == 0) return;
     xSemaphoreTake(verrou, portMAX_DELAY);
-    byte commande = (byte)data[0];
-    if (data.length() == 17 && (commande == 0x20 || commande == 0x21)) {
+    const byte commande = data.length() > 0 ? (byte)data[0] : 0;
+    if (couleurParLED) {
+      if (receptionRGB.ajouter(reinterpret_cast<const byte *>(data.c_str()), data.length())) {
+        preparerImageFixe();
+        premierePartieRecue = false;
+        largeurAttendue = 0;
+        prochaineRevelation = false;
+        revelationFixe = false;
+        afficherImageRGB();
+      }
+    } else if (data.length() == 17 && (commande == 0x20 || commande == 0x21)) {
       int partie = commande - 0x20;
       if (partie == 0 || premierePartieRecue) {
         for (int i = 0; i < 16; i++) imageRecue[partie * 4 + i / OCTETS_PAR_LIGNE][i % OCTETS_PAR_LIGNE] = (byte)data[i + 1];
         if (partie == 0) premierePartieRecue = true;
         else {
           premierePartieRecue = false;
-          defilement = false;
-          audioActif = false;
-          rpmActif = false; rpmEnPause = false;
-          modePages = false;
-          pagesAttendues = 0;
-          mode = 0;
-          revelationDefilante = false;
+          receptionRGB.reinitialiser();
+          preparerImageFixe();
           memcpy(imageCible, imageRecue, sizeof(imageCible));
           memcpy(image, imageCible, sizeof(image));
           revelationFixe = prochaineRevelation;
@@ -144,6 +181,7 @@ class Commandes : public BLECharacteristicCallbacks {
       } else largeurAttendue = 0;
     } else if (data.length() == 1 && commande == 0x32 && largeurAttendue && recues == largeurAttendue) {
       if (!pagesAttendues || largeurAttendue == pagesAttendues * 32) {
+        receptionRGB.reinitialiser();
         memcpy(colonnes, reception, largeurAttendue);
         largeur = largeurAttendue;
         intervalle = intervalleRecu;
@@ -176,6 +214,7 @@ class Commandes : public BLECharacteristicCallbacks {
     }
     else if (commande == 0x61 && data.length() == 2 && (byte)data[1] <= 1) {
       if ((byte)data[1] == 1) {
+        receptionRGB.reinitialiser();
         rpmActif = true; rpmEnPause = false; rpmEfface = true; dernierRPM = millis();
         audioActif = false; audioEnPause = false;
         defilement = false; modePages = false; mode = 0;
@@ -202,6 +241,7 @@ class Commandes : public BLECharacteristicCallbacks {
     }
     else if (commande == 0x51 && data.length() == 2 && (byte)data[1] <= 1) {
       if ((byte)data[1] == 1) {
+        receptionRGB.reinitialiser();
         audioActif = true; audioEnPause = false; audioEfface = true; dernierAudio = millis();
         rpmActif = false; rpmEnPause = false;
         defilement = false; modePages = false; mode = 0;
@@ -232,6 +272,7 @@ class Commandes : public BLECharacteristicCallbacks {
       unsigned long duree = (byte)data[2] | ((unsigned long)(byte)data[3] << 8) |
                             ((unsigned long)(byte)data[4] << 16) | ((unsigned long)(byte)data[5] << 24);
       if ((byte)data[1] >= 1 && (byte)data[1] <= 9 && duree <= 5999 && (((byte)data[1] != 3 && (byte)data[1] != 4) || duree > 0)) {
+        receptionRGB.reinitialiser();
         revelationFixe = false; revelationDefilante = false; prochaineRevelation = false;
         modePages = false; pagesAttendues = 0; audioActif = false; audioEnPause = false;
         rpmActif = false; rpmEnPause = false;
@@ -268,6 +309,7 @@ class Connexion : public BLEServerCallbacks {
     xSemaphoreTake(verrou, portMAX_DELAY);
     premierePartieRecue = false;
     largeurAttendue = 0;
+    receptionRGB.reinitialiser();
     clientConnecte = false;
     if ((audioActif && !audioEnPause) || (rpmActif && !rpmEnPause)) { memset(image, 0, sizeof(image)); afficherImage(); }
     audioActif = false; audioEnPause = false; rpmActif = false; rpmEnPause = false;
@@ -290,6 +332,8 @@ void setup() {
   BLEService *service = server->createService(SERVICE_UUID);
   BLECharacteristic *commandes = service->createCharacteristic(WRITE_UUID, BLECharacteristic::PROPERTY_WRITE | BLECharacteristic::PROPERTY_WRITE_NR);
   commandes->setCallbacks(new Commandes());
+  BLECharacteristic *dessinsRGB = service->createCharacteristic(RGB_UUID, BLECharacteristic::PROPERTY_WRITE);
+  dessinsRGB->setCallbacks(new Commandes(true));
   service->start();
   BLEAdvertising *advertising = BLEDevice::getAdvertising();
   advertising->addServiceUUID(SERVICE_UUID);

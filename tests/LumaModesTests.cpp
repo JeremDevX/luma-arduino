@@ -23,10 +23,51 @@ void afficherImage() {}
 #include "../LumaESP32/LumaTransition.h"
 #include "../LumaESP32/LumaAudio.h"
 #include "../LumaESP32/LumaMatrix.h"
+#include "../LumaESP32/LumaRGB.h"
 #include "../LumaESP32/LumaRPM.h"
 #include "../LumaESP32/LumaModes.h"
 
+void testerReceptionRGB() {
+  ReceptionRGB reception;
+  byte paquet[20] = {0x22, 0, 0};
+  const size_t tailleImage = sizeof(reception.pixels);
+  const auto envoyer = [&](size_t debut, size_t fin) {
+    int imagesCompletes = 0;
+    for (size_t position = debut; position < fin; position += 17) {
+      const size_t nombre = min(size_t(17), fin - position);
+      paquet[1] = position & 0xFF;
+      paquet[2] = position >> 8;
+      for (size_t i = 0; i < nombre; i++) paquet[3 + i] = (position + i) % 251;
+      imagesCompletes += reception.ajouter(paquet, nombre + 3);
+    }
+    return imagesCompletes;
+  };
+
+  assert(envoyer(0, 17) == 0);
+  assert(envoyer(34, tailleImage) == 0);
+  assert(envoyer(17, tailleImage) == 0);
+
+  assert(envoyer(0, 17) == 0);
+  reception.reinitialiser();
+  assert(envoyer(17, tailleImage) == 0);
+
+  assert(envoyer(0, 17) == 0);
+  assert(!reception.ajouter(paquet, 3));
+  assert(envoyer(17, tailleImage) == 0);
+
+  assert(envoyer(0, tailleImage - 3) == 0);
+  assert(envoyer(tailleImage - 3, tailleImage + 1) == 0);
+  assert(envoyer(tailleImage - 3, tailleImage) == 0);
+
+  assert(envoyer(0, 17) == 0);
+  assert(envoyer(0, tailleImage - 3) == 0);
+  assert(envoyer(tailleImage - 3, tailleImage) == 1);
+  for (size_t i = 0; i < tailleImage; i++) assert(reception.pixels[i] == i % 251);
+  assert(envoyer(tailleImage - 3, tailleImage) == 0);
+}
+
 int main() {
+  testerReceptionRGB();
   assert(indiceLED(0, 0, true, false, false) == 0);
   assert(indiceLED(0, 7, true, false, false) == 7);
   assert(indiceLED(1, 7, true, false, false) == 8);
